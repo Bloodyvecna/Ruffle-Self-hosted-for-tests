@@ -1,0 +1,64 @@
+name: Download and Extract Ruffle
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit_to_repo:
+        description: "Guardar la carpeta ruffle/ en el repositorio"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  setup-ruffle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download and extract Ruffle into ruffle/
+        run: |
+          rm -rf ruffle /tmp/ruffle_extract
+          mkdir -p ruffle /tmp/ruffle_extract
+
+          RUFFLE_URL=$(curl -sSL "https://api.github.com/repos/ruffle-rs/ruffle/releases/latest" \
+            | grep -oE '"browser_download_url":\s*"[^"]+selfhosted[^"]*\.zip"' \
+            | head -n 1 \
+            | cut -d '"' -f 4)
+
+          if [ -z "$RUFFLE_URL" ]; then
+            echo "No se pudo obtener la URL del release selfhosted de Ruffle"
+            exit 1
+          fi
+
+          echo "Descargando desde: $RUFFLE_URL"
+          curl -fSL -o /tmp/ruffle.zip "$RUFFLE_URL"
+          unzip -q /tmp/ruffle.zip -d /tmp/ruffle_extract
+
+          # Busca el directorio extraido (ej. Ruffle-selfhosted o similar) o el directorio que contiene ruffle.js
+          RUFFLE_JS_PATH=$(find /tmp/ruffle_extract -name "ruffle.js" | head -n 1)
+          if [ -z "$RUFFLE_JS_PATH" ]; then
+            echo "No se encontro ruffle.js dentro del zip"
+            exit 1
+          fi
+
+          SRC_DIR="$(dirname "$RUFFLE_JS_PATH")"
+          cp -r "$SRC_DIR"/* ruffle/
+          echo "Archivos movidos a ruffle/:"
+          ls -lh ruffle/
+
+      - name: Commit ruffle/ folder to repository
+        if: inputs.commit_to_repo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add ruffle/
+          if git diff --staged --quiet; then
+            echo "No hay cambios en ruffle/ para commitear."
+          else
+            git commit -m "chore: update ruffle/ selfhosted files"
+            git push
+          fi
