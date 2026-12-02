@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>SFH - Ruffle Touch & Debug</title>
+  <title>SFH - Ruffle Touch & Durable Logs</title>
   <style>
     * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
     html, body {
@@ -102,6 +102,8 @@
   <script>
     (function () {
       const SWF_URL = "./sfh-injected-swf.swf";
+      const STORAGE_KEY = "sfh_ruffle_durable_logs_v1";
+      const MAX_STORED_LOGS = 400;
       const scales = ["showAll", "exactFit", "noBorder"];
       let scaleIdx = 0;
 
@@ -111,9 +113,7 @@
       let errCount = 0;
       const logBuffer = [];
 
-      function pushLog(level, msg) {
-        const text = `[${level.toUpperCase()}] ${msg}`;
-        logBuffer.push(text);
+      function appendLineToUI(level, text) {
         if (level === "error") {
           errCount++;
           errCountEl.textContent = String(errCount);
@@ -125,15 +125,65 @@
         logDrawer.scrollTop = logDrawer.scrollHeight;
       }
 
+      function saveLogs() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(logBuffer.slice(-MAX_STORED_LOGS)));
+        } catch (e) {
+        }
+      }
+
+      function loadStoredLogs() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (!Array.isArray(parsed) || parsed.length === 0) return;
+
+          pushLog("log", `--- Restaurados ${parsed.length} logs de sesión anterior ---`, false);
+          for (const item of parsed) {
+            if (!item || typeof item.text !== "string") continue;
+            logBuffer.push(item);
+            appendLineToUI(item.level || "log", item.text);
+          }
+        } catch (e) {
+        }
+      }
+
+      function pushLog(level, msg, persist = true) {
+        const stamp = new Date().toISOString().slice(11, 23);
+        const text = `[${stamp}][${level.toUpperCase()}] ${msg}`;
+        const entry = { level, text };
+        logBuffer.push(entry);
+        if (logBuffer.length > MAX_STORED_LOGS) {
+          logBuffer.shift();
+        }
+        appendLineToUI(level, text);
+        if (persist) {
+          saveLogs();
+        }
+      }
+
       const origLog = console.log.bind(console);
       const origWarn = console.warn.bind(console);
       const origError = console.error.bind(console);
 
-      console.log = (...a) => { origLog(...a); pushLog("log", a.join(" ")); };
-      console.warn = (...a) => { origWarn(...a); pushLog("warn", a.join(" ")); };
-      console.error = (...a) => { origError(...a); pushLog("error", a.join(" ")); };
-      window.addEventListener("error", (e) => pushLog("error", `${e.message} @ ${e.filename}:${e.lineno}`));
-      window.addEventListener("unhandledrejection", (e) => pushLog("error", String(e.reason)));
+      console.log = (...a) => { origLog(...a); pushLog("log", a.map(String).join(" ")); };
+      console.warn = (...a) => { origWarn(...a); pushLog("warn", a.map(String).join(" ")); };
+      console.error = (...a) => { origError(...a); pushLog("error", a.map(String).join(" ")); };
+
+      window.addEventListener("error", (e) => {
+        const detail = e.error && e.error.stack ? e.error.stack : `${e.message} @ ${e.filename}:${e.lineno}`;
+        pushLog("error", detail);
+      });
+      window.addEventListener("unhandledrejection", (e) => {
+        pushLog("error", "UnhandledRejection: " + (e.reason && e.reason.stack ? e.reason.stack : String(e.reason)));
+      });
+      window.addEventListener("pagehide", saveLogs);
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "hidden") saveLogs();
+      });
+
+      loadStoredLogs();
 
       window.RufflePlayer = window.RufflePlayer || {};
       window.RufflePlayer.config = {
@@ -151,6 +201,12 @@
         const ruffle = window.RufflePlayer.newest();
         player = ruffle.createPlayer();
         container.appendChild(player);
+
+        if (player.addEventListener) {
+          player.addEventListener("loadeddata", () => pushLog("log", "Ruffle event: loadeddata"));
+          player.addEventListener("error", (ev) => pushLog("error", "Ruffle player error: " + JSON.stringify(ev)));
+        }
+
         pushLog("log", `Cargando ${SWF_URL} con scale=${scales[scaleIdx]}`);
         player.load({
           url: SWF_URL,
@@ -245,7 +301,7 @@
         logDrawer.classList.toggle("open");
       });
       document.getElementById("btn-copy-log").addEventListener("click", async () => {
-        const dump = logBuffer.join("\n") || "(Sin logs)";
+        const dump = logBuffer.map((x) => x.text).join("\n") || "(Sin logs)";
         try {
           await navigator.clipboard.writeText(dump);
           pushLog("log", "Logs copiados al portapapeles");
@@ -258,6 +314,7 @@
         logBuffer.length = 0;
         errCount = 0;
         errCountEl.textContent = "0";
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
       });
     })();
   </script>
