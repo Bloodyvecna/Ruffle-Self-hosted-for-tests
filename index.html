@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>SFH - Ruffle Touch & Debug</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; touch-action: none; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      background: #0d0f14; color: #e6edf3; font-family: system-ui, sans-serif;
+      overflow: hidden;
+    }
+    #topbar {
+      position: fixed; top: 0; left: 0; right: 0; height: 40px; z-index: 30;
+      background: rgba(15, 18, 26, 0.94); border-bottom: 1px solid #262c3a;
+      display: flex; align-items: center; justify-content: space-between; gap: 6px;
+      padding: 0 8px; font-size: 11px;
+    }
+    #topbar .title {
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 34vw;
+    }
+    #topbar .btns {
+      display: flex; gap: 4px; flex-shrink: 0;
+    }
+    #topbar button {
+      background: #1f2636; color: #e6edf3; border: 1px solid #384259;
+      border-radius: 6px; padding: 4px 6px; font-size: 10px;
+    }
+    #stage-wrap {
+      position: fixed; top: 40px; left: 0; right: 0; bottom: 0;
+      width: 100vw; height: calc(100vh - 40px);
+      display: flex; align-items: center; justify-content: center;
+    }
+    #player-container {
+      width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center;
+    }
+    ruffle-player {
+      width: 100% !important; height: 100% !important; display: block;
+    }
+    .pad {
+      position: fixed; bottom: 14px; z-index: 20; display: grid; gap: 6px;
+      opacity: 0.52;
+    }
+    #dpad { left: 12px; grid-template-columns: repeat(3, 44px); grid-template-rows: repeat(3, 44px); }
+    #actions { right: 12px; grid-template-columns: repeat(2, 54px); grid-template-rows: repeat(3, 44px); }
+    .tbtn {
+      background: rgba(28, 34, 48, 0.85); border: 1px solid rgba(130, 150, 190, 0.45);
+      border-radius: 10px; color: #f0f6fc; font-weight: 700; font-size: 11px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .tbtn.active { background: rgba(59, 130, 246, 0.8); border-color: #93c5fd; opacity: 1; }
+    #log-drawer {
+      display: none; position: fixed; top: 44px; right: 8px; width: min(94vw, 460px);
+      max-height: 58vh; z-index: 40; background: rgba(10, 12, 18, 0.96);
+      border: 1px solid #374151; border-radius: 8px; padding: 8px; overflow: auto;
+      font-family: monospace; font-size: 11px; touch-action: pan-y; white-space: pre-wrap; word-break: break-word;
+    }
+    #log-drawer.open { display: block; }
+    .log-err { color: #f87171; }
+    .log-warn { color: #fbbf24; }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <span class="title">SFH · <span id="scale-label">showAll</span></span>
+    <div class="btns">
+      <button id="btn-scale">Scale</button>
+      <button id="btn-toggle-pad">Pad</button>
+      <button id="btn-toggle-log">Logs (<span id="err-count">0</span>)</button>
+      <button id="btn-copy-log">Copiar</button>
+      <button id="btn-clear-log">Limpiar</button>
+    </div>
+  </div>
+
+  <div id="stage-wrap">
+    <div id="player-container"></div>
+  </div>
+
+  <div id="dpad" class="pad">
+    <div></div>
+    <button class="tbtn" data-key="KeyW" data-code="87">W</button>
+    <div></div>
+    <button class="tbtn" data-key="KeyA" data-code="65">A</button>
+    <button class="tbtn" data-key="KeyS" data-code="83">S</button>
+    <button class="tbtn" data-key="KeyD" data-code="68">D</button>
+  </div>
+
+  <div id="actions" class="pad">
+    <button class="tbtn" data-key="KeyQ" data-code="81">SWAP</button>
+    <button class="tbtn" data-key="KeyR" data-code="82">RLD</button>
+    <button class="tbtn" data-key="Space" data-code="32">JUMP</button>
+    <button class="tbtn" data-key="KeyE" data-code="69">STRK</button>
+    <div></div>
+    <button class="tbtn" id="btn-fire">FIRE</button>
+  </div>
+
+  <div id="log-drawer"></div>
+
+  <script src="./ruffle/ruffle.js"></script>
+  <script>
+    (function () {
+      const SWF_URL = "./sfh-injected-swf.swf";
+      const scales = ["showAll", "exactFit", "noBorder"];
+      let scaleIdx = 0;
+
+      const logDrawer = document.getElementById("log-drawer");
+      const errCountEl = document.getElementById("err-count");
+      const scaleLabelEl = document.getElementById("scale-label");
+      let errCount = 0;
+      const logBuffer = [];
+
+      function pushLog(level, msg) {
+        const text = `[${level.toUpperCase()}] ${msg}`;
+        logBuffer.push(text);
+        if (level === "error") {
+          errCount++;
+          errCountEl.textContent = String(errCount);
+        }
+        const line = document.createElement("div");
+        line.className = level === "error" ? "log-err" : (level === "warn" ? "log-warn" : "");
+        line.textContent = text;
+        logDrawer.appendChild(line);
+        logDrawer.scrollTop = logDrawer.scrollHeight;
+      }
+
+      const origLog = console.log.bind(console);
+      const origWarn = console.warn.bind(console);
+      const origError = console.error.bind(console);
+
+      console.log = (...a) => { origLog(...a); pushLog("log", a.join(" ")); };
+      console.warn = (...a) => { origWarn(...a); pushLog("warn", a.join(" ")); };
+      console.error = (...a) => { origError(...a); pushLog("error", a.join(" ")); };
+      window.addEventListener("error", (e) => pushLog("error", `${e.message} @ ${e.filename}:${e.lineno}`));
+      window.addEventListener("unhandledrejection", (e) => pushLog("error", String(e.reason)));
+
+      window.RufflePlayer = window.RufflePlayer || {};
+      window.RufflePlayer.config = {
+        autoplay: "on",
+        unmuteOverlay: "visible",
+        scale: scales[scaleIdx],
+        quality: "high"
+      };
+
+      let player = null;
+
+      function mountPlayer() {
+        const container = document.getElementById("player-container");
+        container.innerHTML = "";
+        const ruffle = window.RufflePlayer.newest();
+        player = ruffle.createPlayer();
+        container.appendChild(player);
+        pushLog("log", `Cargando ${SWF_URL} con scale=${scales[scaleIdx]}`);
+        player.load({
+          url: SWF_URL,
+          scale: scales[scaleIdx]
+        })
+          .then(() => pushLog("log", "SWF cargado"))
+          .catch((err) => pushLog("error", "Fallo cargando SWF: " + err));
+      }
+
+      window.addEventListener("DOMContentLoaded", () => {
+        mountPlayer();
+      });
+
+      document.getElementById("btn-scale").addEventListener("click", () => {
+        scaleIdx = (scaleIdx + 1) % scales.length;
+        scaleLabelEl.textContent = scales[scaleIdx];
+        window.RufflePlayer.config.scale = scales[scaleIdx];
+        mountPlayer();
+      });
+
+      function getInputTarget() {
+        if (!player) return window;
+        return player.querySelector("canvas") || player;
+      }
+
+      function sendKey(type, codeName, keyCode) {
+        const target = getInputTarget();
+        const ev = new KeyboardEvent(type, {
+          key: codeName.startsWith("Key") ? codeName.slice(3).toLowerCase() : (codeName === "Space" ? " " : codeName),
+          code: codeName,
+          keyCode: keyCode,
+          which: keyCode,
+          bubbles: true,
+          cancelable: true
+        });
+        target.dispatchEvent(ev);
+        window.dispatchEvent(ev);
+      }
+
+      document.querySelectorAll(".tbtn[data-key]").forEach((btn) => {
+        const keyName = btn.dataset.key;
+        const keyCode = Number(btn.dataset.code);
+        const press = (e) => {
+          e.preventDefault();
+          if (player && player.focus) player.focus();
+          btn.classList.add("active");
+          sendKey("keydown", keyName, keyCode);
+        };
+        const release = (e) => {
+          e.preventDefault();
+          btn.classList.remove("active");
+          sendKey("keyup", keyName, keyCode);
+        };
+        btn.addEventListener("pointerdown", press);
+        btn.addEventListener("pointerup", release);
+        btn.addEventListener("pointercancel", release);
+        btn.addEventListener("pointerleave", release);
+      });
+
+      const fireBtn = document.getElementById("btn-fire");
+      fireBtn.addEventListener("pointerdown", (e) => {
+        e.preventDefault();
+        fireBtn.classList.add("active");
+        const target = getInputTarget();
+        const rect = target.getBoundingClientRect ? target.getBoundingClientRect() : { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
+        const opts = {
+          clientX: rect.left + rect.width * 0.65,
+          clientY: rect.top + rect.height * 0.5,
+          button: 0,
+          buttons: 1,
+          bubbles: true,
+          cancelable: true
+        };
+        target.dispatchEvent(new MouseEvent("mousedown", opts));
+      });
+      const releaseFire = (e) => {
+        e.preventDefault();
+        fireBtn.classList.remove("active");
+        const target = getInputTarget();
+        target.dispatchEvent(new MouseEvent("mouseup", { button: 0, buttons: 0, bubbles: true, cancelable: true }));
+      };
+      fireBtn.addEventListener("pointerup", releaseFire);
+      fireBtn.addEventListener("pointercancel", releaseFire);
+      fireBtn.addEventListener("pointerleave", releaseFire);
+
+      document.getElementById("btn-toggle-pad").addEventListener("click", () => {
+        document.querySelectorAll(".pad").forEach((p) => {
+          p.style.display = (p.style.display === "none") ? "grid" : "none";
+        });
+      });
+      document.getElementById("btn-toggle-log").addEventListener("click", () => {
+        logDrawer.classList.toggle("open");
+      });
+      document.getElementById("btn-copy-log").addEventListener("click", async () => {
+        const dump = logBuffer.join("\n") || "(Sin logs)";
+        try {
+          await navigator.clipboard.writeText(dump);
+          pushLog("log", "Logs copiados al portapapeles");
+        } catch {
+          pushLog("warn", "No se pudo copiar automáticamente; abre Logs y copia manualmente");
+        }
+      });
+      document.getElementById("btn-clear-log").addEventListener("click", () => {
+        logDrawer.innerHTML = "";
+        logBuffer.length = 0;
+        errCount = 0;
+        errCountEl.textContent = "0";
+      });
+    })();
+  </script>
+</body>
+</html>
